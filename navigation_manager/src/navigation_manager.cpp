@@ -145,14 +145,14 @@ void NavigationManager::finish(uint8_t code, const std::string & reason, Time no
   c.result.reason = reason;
   c.diagnostic = reason;
   const char * description = code ==
-    Action::Result::SUCCESS ? "Objetivo alcanzado y pose verificada" :
+    Action::Result::SUCCESS ? "Goal reached successfully and progress verified" :
     code ==
-    Action::Result::APPROXIMATE ? "Llegada aproximada verificada respecto al objetivo original" :
-    code == Action::Result::CANCELLED ? "Navegación cancelada" :
-    code == Action::Result::PREEMPTED ? "Objetivo sustituido por una nueva solicitud" :
+    Action::Result::APPROXIMATE ? "Reached an approximate goal position and orientation" :
+    code == Action::Result::CANCELLED ? "Goal cancelled by request" :
+    code == Action::Result::PREEMPTED ? "Goal preempted by a new request" :
     code ==
-    Action::Result::INVALID_GOAL ? "No se pudo resolver un destino válido" :
-    "La navegación no pudo completarse";
+    Action::Result::INVALID_GOAL ? "Invalid goal pose or frame" :
+    "Navigation failed";
   c.result.result_message = "[" + reason + "] " + description;
   c.recovery.reset();
   if (c.state != State::Stopping) {
@@ -263,7 +263,7 @@ void NavigationManager::recover(const std::string & reason, Time now)
   if (!operation) {
     finish(Action::Result::FAILED, reason, now);
     c.result.result_message = "[" + reason +
-      "] Se agotó el presupuesto de recuperación para esta condición";
+      "] Atempted recovery strategies exhausted, navigation failed";
     return;
   }
   if ((reason == "route_blocked" || reason == "local_trajectory_blocked" ||
@@ -514,7 +514,7 @@ void NavigationManager::tick(Time now)
       faulted_ = true;
       c.result.result_code = Action::Result::FAILED;
       c.result.reason = "stop_unverified";
-      c.result.result_message = "[stop_unverified] No se pudo verificar la detención";
+      c.result.result_message = "[stop_unverified] Cannot verify that the robot has stopped";
       c.recovery.reset();
     }
     if (c.recovery) {
@@ -531,7 +531,7 @@ void NavigationManager::tick(Time now)
       c.result.result_code = Action::Result::FAILED;
       c.result.reason = "arrival_not_satisfied";
       c.result.result_message =
-        "[arrival_not_satisfied] La pose final no satisface las condiciones de llegada";
+        "[arrival_not_satisfied] The final pose does not satisfy the arrival conditions";
     }
     auto error = arrival_.errors(c);
     c.result.position_error_m = error.first;

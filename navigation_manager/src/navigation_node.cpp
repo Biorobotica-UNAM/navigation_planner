@@ -1,4 +1,4 @@
-// ----- Navigation Library ----- 
+// ----- Navigation Libraries ----- 
 #include <navigation_manager/navigation.hpp>
 #include <navigation_manager/msg/navigation_status.hpp>
 
@@ -114,12 +114,12 @@ namespace navigation_manager
         }
 
         // Override budgets for a concrete condition without changing the coordinator.
-        for (const auto & reason: {"start_blocked",
-                                   "goal_blocked", 
-                                   "no_path", 
-                                   "no_progress", 
-                                   "plan_request_timeout",
-                                   "start_escape"})
+        for (const auto & reason : {"start_blocked",
+          "goal_blocked", 
+          "no_path", 
+          "no_progress", 
+          "plan_request_timeout",
+          "start_escape"})
         {
           const std::string key = "recovery.condition." + std::string(reason);
           int attempts = declare_parameter<int>(key + ".attempts", 6, startup);
