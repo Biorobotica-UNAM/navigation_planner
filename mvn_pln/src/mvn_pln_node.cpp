@@ -215,6 +215,14 @@ private:
     rclcpp::Time obstacle_detected_time_;
     bool waiting_for_obstacle_clear_ = true;
 
+    static constexpr int kMaxBackoffAttempts = 2;
+    static constexpr int kMaxPatienceReplanAttempts = 20;
+    int backoff_attempts_ = 0;
+    int patience_replan_attempts_ = 0;
+    rclcpp::Time move_backwards_start_time_;
+    rclcpp::Time wait_obs_next_retry_time_;
+    bool waiting_obs_retry_delay_ = false;
+
     rclcpp::Time no_cloud_pot_fields_start_time_;
     rclcpp::Duration no_cloud_pot_fields_duration_{2, 0}; // 2 seconds
     bool is_temporary_no_cloud_pot_fields_ = false;
@@ -640,6 +648,9 @@ private:
                 if(new_global_goal_)
                 {
                     new_global_goal_ = false;
+                    backoff_attempts_ = 0;
+                    patience_replan_attempts_ = 0;
+                    waiting_obs_retry_delay_ = false;
                     state = SM_STATE::CALCULATE_PATH;
                     if(current_status == actionlib_msgs::msg::GoalStatus::ACTIVE)
                         current_status = publish_status(
@@ -683,8 +694,22 @@ private:
                     std::cout << "MotionPlanner.-> Cannot calc path to " << global_goal_.position.x << " " << global_goal_.position.y << std::endl;
                     pub_simple_move_stop_->publish(std_msgs::msg::Empty());
 
-                    state = patience_ ? SM_STATE::CHECK_IF_OBSTACLES : SM_STATE::CHECK_IF_INSIDE_OBSTACLES;
+                    if (backoff_attempts_ < kMaxBackoffAttempts) {
+                        state = SM_STATE::CHECK_IF_INSIDE_OBSTACLES;
+                    } else if (patience_) {
+                        state = SM_STATE::CHECK_IF_OBSTACLES;
+                    } else {
+                        current_status = publish_status(
+                            actionlib_msgs::msg::GoalStatus::ABORTED,
+                            goal_id,
+                            "Cannot calc path from start to goal"
+                        );
+                        state = SM_STATE::INIT;
+                    }
                 } else {
+                    backoff_attempts_ = 0;
+                    patience_replan_attempts_ = 0;
+                    waiting_obs_retry_delay_ = false;
                     if (is_temporary_no_cloud_pot_fields_){
                         no_cloud_pot_fields_start_time_ = this->now(); //reset timer
                         state = SM_STATE::START_MOVE_PATH;
@@ -726,13 +751,19 @@ private:
                     break;
                 }
 
-                if (is_in_obstacles_) {
-                    std::cout << "MotionPlanner.-> Robot is inside an obstacle. Moving backwards..." << std::endl;
+                if (is_in_obstacles_ && backoff_attempts_ < kMaxBackoffAttempts) {
+                    backoff_attempts_++;
+                    std::cout << "MotionPlanner.-> Robot is inside an obstacle. Moving backwards (attempt "
+                              << backoff_attempts_ << "/" << kMaxBackoffAttempts << ")..." << std::endl;
+                    simple_move_goal_status_.status = 0;
+                    move_backwards_start_time_ = this->now();
                     msg_goal_dist_angle.data.resize(2);
                     msg_goal_dist_angle.data[0] = -0.15;
                     msg_goal_dist_angle.data[1] = 0;
                     pub_goal_dist_angle_->publish(msg_goal_dist_angle);
                     state = SM_STATE::WAITING_FOR_MOVE_BACKWARDS;
+                } else if (patience_) {
+                    state = SM_STATE::CHECK_IF_OBSTACLES;
                 } else {
                     current_status = publish_status(
                         actionlib_msgs::msg::GoalStatus::ABORTED,
@@ -751,13 +782,20 @@ private:
                 {
                     simple_move_goal_status_.status = 0;
                     std::cout << "MotionPlanner.-> Moved backwards succesfully." << std::endl;
+                    state = SM_STATE::CALCULATE_PATH;
                 }
                 else if(simple_move_goal_status_.status == actionlib_msgs::msg::GoalStatus::ABORTED)
                 {
                     simple_move_goal_status_.status = 0;
                     std::cout << "MotionPlanner.-> Simple move reported move aborted. " << std::endl;
+                    state = SM_STATE::CALCULATE_PATH;
                 }
-                state = SM_STATE::CALCULATE_PATH;
+                else if ((this->now() - move_backwards_start_time_).seconds() > 4.0)
+                {
+                    RCLCPP_WARN(this->get_logger(),
+                                "MotionPlanner.-> Timed out waiting for move backwards completion; replanning.");
+                    state = SM_STATE::CALCULATE_PATH;
+                }
                 break;
             }
 
@@ -854,11 +892,33 @@ private:
                 }
                 else if (!are_still_obs_) {
                     std::cout << "MotionPlanner.-> Temporal obstacles removed." << std::endl;
+                    waiting_obs_retry_delay_ = false;
                     state = SM_STATE::CALCULATE_PATH;
                 }
                 else {
-                    rclcpp::sleep_for(std::chrono::seconds(1));
-                    state = SM_STATE::WAIT_FOR_NO_OBSTACLES;
+                    if (!waiting_obs_retry_delay_) {
+                        waiting_obs_retry_delay_ = true;
+                        wait_obs_next_retry_time_ = this->now() + rclcpp::Duration::from_seconds(0.5);
+                        break;
+                    }
+                    if (this->now() < wait_obs_next_retry_time_) {
+                        break;
+                    }
+                    waiting_obs_retry_delay_ = false;
+                    patience_replan_attempts_++;
+                    if (patience_replan_attempts_ >= kMaxPatienceReplanAttempts) {
+                        RCLCPP_ERROR(this->get_logger(),
+                                     "MotionPlanner.-> Temporal obstacles did not clear after %d replan attempts.",
+                                     patience_replan_attempts_);
+                        current_status = publish_status(
+                            actionlib_msgs::msg::GoalStatus::ABORTED,
+                            this->goal_id,
+                            "Cannot calculate path: temporal obstacles did not clear"
+                        );
+                        state = SM_STATE::INIT;
+                    } else {
+                        state = SM_STATE::CALCULATE_PATH;
+                    }
                 }
 
                 break;
